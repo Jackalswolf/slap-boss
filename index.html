@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>抽老板耳光：专治画饼总监</title>
+  <meta name="description" content="手机网页端体感解压小游戏：用前置摄像头挥掌或触屏滑动，把画饼总监的左右脸抽成对称猪头，打断PUA狠话，狂暴连击生成战绩海报！" />
+  <meta name="theme-color" content="#f7f1e3" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f5b700' stroke='%231a1614' stroke-width='5'/%3E%3Cpath d='M18 35c0-7 6-12 14-12s14 5 14 12c0 8-6 14-14 14s-14-6-14-14z' fill='%23e63946' stroke='%231a1614' stroke-width='3'/%3E%3Cpath d='M22 26V14m7 10V11m7 13V12m7 15V17' stroke='%231a1614' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M22 26V14m7 10V11m7 13V12m7 15V17' stroke='%23e63946' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@500;700;900&family=ZCOOL+QingKe+HuangYou&display=swap" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="viewport-mat">
+    <main id="app" class="arcade-frame" aria-label="抽老板耳光游戏主界面">
+      <!-- 战斗全屏 Canvas -->
+      <canvas id="game-canvas" class="game-canvas" aria-label="游戏舞台"></canvas>
+
+      <!-- 顶部战斗 HUD -->
+      <header id="hud" class="hud hidden" aria-label="游戏状态栏">
+        <div class="hud-top-row">
+          <!-- 打工人情绪值 -->
+          <div class="stat-pill mood-box" id="mood-box">
+            <div class="stat-label-row">
+              <span class="stat-tag">情绪值</span>
+              <span id="mood-value" class="stat-num">100</span>
+            </div>
+            <div class="bar-track">
+              <div id="mood-bar" class="bar-fill mood-fill" style="width: 100%"></div>
+            </div>
+          </div>
+
+          <!-- 计时 & 连击 -->
+          <div class="hud-center-meta">
+            <div class="timer-chip" id="timer-display">00.0s</div>
+            <div id="combo-badge" class="combo-badge hidden" aria-live="polite">
+              <span id="combo-num">0</span>
+              <span class="combo-word">连击</span>
+            </div>
+          </div>
+
+          <!-- 操作按钮组 -->
+          <div class="hud-actions">
+            <button id="btn-mode-toggle" class="icon-btn mode-chip" type="button" title="切换操控模式" aria-label="切换操控模式">
+              触屏
+            </button>
+            <button id="btn-mute" class="icon-btn" type="button" title="静音开关" aria-label="静音开关">
+              <svg id="icon-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              </svg>
+              <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <line x1="23" y1="9" x2="17" y2="15"></line>
+                <line x1="17" y1="9" x2="23" y2="15"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- 左右脸独立肿胀度条 -->
+        <div class="swell-row" aria-label="左右脸肿胀进度">
+          <div class="swell-side left">
+            <span class="swell-label">左脸 <strong id="left-swell-val">0%</strong></span>
+            <div class="bar-track swell-track">
+              <div id="left-swell-bar" class="bar-fill swell-fill" style="width: 0%"></div>
+            </div>
+          </div>
+          <div class="swell-total-stamp" id="total-swell-stamp" title="总肿胀进度">
+            <span id="total-swell-val">0%</span>
+          </div>
+          <div class="swell-side right">
+            <span class="swell-label"><strong id="right-swell-val">0%</strong> 右脸</span>
+            <div class="bar-track swell-track">
+              <div id="right-swell-bar" class="bar-fill swell-fill" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- 画中画镜像摄像头小窗 -->
+      <aside id="pip-panel" class="pip-panel hidden" aria-label="摄像头手势预览">
+        <div class="pip-header">
+          <span id="pip-engine-label" class="pip-engine-label">加载中...</span>
+          <div class="pip-header-btns">
+            <button id="btn-engine-switch" class="pip-mini-btn" type="button" title="切换识别引擎">切引擎</button>
+            <button id="btn-pip-collapse" class="pip-mini-btn" type="button" title="收起或展开小窗">收起</button>
+          </div>
+        </div>
+        <div class="pip-body" id="pip-body">
+          <video id="camera-video" class="pip-video" playsinline muted autoplay></video>
+          <canvas id="pip-canvas" class="pip-canvas" width="240" height="180"></canvas>
+          <div class="pip-meter">
+            <div id="pip-speed-bar" class="pip-speed-bar"></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 顶部轻量 Toast 提示（如引擎切换/摄像头异常降级） -->
+      <div id="toast-banner" class="toast-banner hidden" role="status" aria-live="polite"></div>
+
+      <!-- 底部 Fever 怒气槽与操作提示 -->
+      <footer id="bottom-hud" class="bottom-hud hidden">
+        <p id="control-hint" class="control-hint">左右滑动甩巴掌 · 点击脸颊连抽</p>
+        <div class="fever-box" id="fever-box">
+          <div class="fever-label-row">
+            <span id="fever-label" class="fever-label">怒气值</span>
+            <span id="fever-value" class="fever-value">0%</span>
+          </div>
+          <div class="bar-track fever-track">
+            <div id="fever-bar" class="bar-fill fever-fill" style="width: 0%"></div>
+          </div>
+        </div>
+      </footer>
+
+      <!-- 开屏欢迎层 -->
+      <section id="start-screen" class="overlay start-screen" aria-label="开始游戏">
+        <div class="cover-stage">
+          <div class="cover-tag">职场解压体感小游戏</div>
+          <h1 class="cover-title">
+            抽老板耳光
+            <span class="cover-subtitle">专治画饼总监</span>
+          </h1>
+          <div class="cover-boss-slot" aria-hidden="true"></div>
+          <div class="cover-rules">
+            <div class="rule-item"><strong>抽肿算赢</strong><span>左右脸独立肿胀，100%变猪头</span></div>
+            <div class="rule-item"><strong>破防反击</strong><span>挡左打右，PUA读条狠抽打断</span></div>
+            <div class="rule-item"><strong>双模操作</strong><span>摄像头挥掌体感 / 触屏滑屏连抽</span></div>
+          </div>
+          <div class="cover-cta-group">
+            <button id="btn-start-camera" class="comic-btn primary-btn" type="button">
+              开启摄像头开抽
+            </button>
+            <button id="btn-start-touch" class="comic-btn secondary-btn" type="button">
+              直接触屏开抽
+            </button>
+          </div>
+          <p class="cover-footnote">
+            摄像头画面仅在本机浏览器实时识别，绝不上传。
+          </p>
+        </div>
+      </section>
+
+      <!-- 3秒体感校准浮层 -->
+      <section id="calibration-overlay" class="overlay calibration-overlay hidden" aria-label="体感校准引导">
+        <div class="calibration-card">
+          <div class="cal-step-tag" id="cal-step-tag">体感校准</div>
+          <h2 id="cal-title" class="cal-title">摆好手机，试挥一巴掌</h2>
+          <p id="cal-desc" class="cal-desc">
+            请将手掌伸进右上角小窗画面，<strong>向右挥动</strong>试抽老板左脸！
+          </p>
+          <div class="cal-visual">
+            <div class="cal-arrow-track">
+              <span class="cal-hand" id="cal-hand">🤚</span>
+              <span class="cal-dir-arrow" id="cal-dir-arrow">→ → →</span>
+              <span class="cal-target">左脸</span>
+            </div>
+          </div>
+          <div id="cal-countdown" class="cal-countdown hidden">3</div>
+          <div id="cal-camera-error" class="cal-error hidden"></div>
+          <div class="cal-actions">
+            <button id="btn-cal-skip" class="comic-btn small-btn" type="button">跳过校准直接玩</button>
+            <button id="btn-cal-touch" class="comic-btn small-btn secondary-btn" type="button">切换触屏模式</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 结算与战绩海报弹层 -->
+      <section id="result-modal" class="overlay result-modal hidden" aria-label="结算战绩">
+        <div class="result-card">
+          <div class="result-header">
+            <div id="result-stamp" class="result-stamp">猪头达成!</div>
+            <div id="result-stars" class="result-stars" aria-label="星级评价">★★★</div>
+            <h2 id="result-title" class="result-title">画饼总监已跪地求饶</h2>
+          </div>
+
+          <div class="poster-preview-wrap">
+            <img id="poster-img" class="poster-img" alt="战绩海报预览" />
+            <p class="poster-save-tip">手机端长按海报即可保存到相册</p>
+          </div>
+
+          <div class="result-stats-mini" id="result-stats-mini"></div>
+
+          <div class="result-actions">
+            <button id="btn-download-poster" class="comic-btn secondary-btn small-btn" type="button">保存海报PNG</button>
+            <button id="btn-share-poster" class="comic-btn secondary-btn small-btn hidden" type="button">分享战绩</button>
+          </div>
+          <button id="btn-replay" class="comic-btn primary-btn" type="button">再来一局</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
