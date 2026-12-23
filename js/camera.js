@@ -13,11 +13,12 @@ const HAND_CONNECTIONS = [
 ];
 
 export class CameraSlapTracker {
-  constructor({ videoEl, overlayCanvas, onSlap, onEngineChange, onSpeedSample, onError }) {
+  constructor({ videoEl, overlayCanvas, onSlap, onHandMove, onEngineChange, onSpeedSample, onError }) {
     this.videoEl = videoEl;
     this.overlayCanvas = overlayCanvas;
     this.overlayCtx = overlayCanvas.getContext('2d');
     this.onSlap = onSlap || (() => {});
+    this.onHandMove = onHandMove || (() => {});
     this.onEngineChange = onEngineChange || (() => {});
     this.onSpeedSample = onSpeedSample || (() => {});
     this.onError = onError || (() => {});
@@ -30,12 +31,14 @@ export class CameraSlapTracker {
     this.mediapipeLoading = false;
     this.mediapipeFailed = false;
     this.lastVideoTime = -1;
+    this.syncedAspectW = 0;
+    this.syncedAspectH = 0;
 
-    // 挥动追踪历史与冷却（防回手误触）
+    // 挥动追踪历史与冷却（防蓄力/回手误触）
     this.palmHistory = [];
     this.trail = [];
     this.lastTriggerAt = 0;
-    this.lastTriggerDir = 0; // 1 = 向右挥(打左脸), -1 = 向左挥(打右脸)
+    this.lastTriggerSide = null;
 
     // 帧差重心光流缓存
     this.motionW = 48;
@@ -46,7 +49,6 @@ export class CameraSlapTracker {
     this.motionCtx = this.motionCanvas.getContext('2d', { willReadFrequently: true });
     this.prevGray = null;
     this.centroidHistory = [];
-    this.motionPoints = [];
   }
 
   async start(preferredEngine = 'mediapipe') {
@@ -54,7 +56,7 @@ export class CameraSlapTracker {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       const msg = window.isSecureContext
         ? '当前浏览器不支持摄像头接口，已可一键切换触屏模式畅玩。'
-        : '手机浏览器要求 HTTPS 安全连接才能开启摄像头（部署到 GitHub Pages 后即可体验体感）。当前请使用触屏模式。';
+        : '手机浏览器要求 HTTPS 安全连接才能开启摄像头。当前请使用触屏模式。';
       this.onError(msg);
       return false;
     }
@@ -92,12 +94,14 @@ export class CameraSlapTracker {
     this.palmHistory = [];
     this.centroidHistory = [];
     this.trail = [];
+    this.syncedAspectW = 0;
+    this.syncedAspectH = 0;
+    this._syncNativeAspect();
 
     if (preferredEngine === 'motion') {
       this.engine = 'motion';
       this.onEngineChange('motion', '帧差极速');
     } else {
-      // 先启动本地帧差确保画面秒开，同时异步加载 MediaPipe Hands
       this.engine = 'motion';
       this.onEngineChange('loading', '加载手势…');
       this._loadMediaPipeWithTimeout();
@@ -105,6 +109,26 @@ export class CameraSlapTracker {
 
     this._loop();
     return true;
+  }
+
+  /**
+   * 同步手机前置摄像头真实宽高比（如竖屏 3:4 或横屏 4:3），防止 PiP 画面拉长或压扁变形
+   */
+  _syncNativeAspect() {
+    const vw = this.videoEl.videoWidth;
+    const vh = this.videoEl.videoHeight;
+    if (!vw || !vh) return;
+    if (vw === this.syncedAspectW && vh === this.syncedAspectH) return;
+    this.syncedAspectW = vw;
+    this.syncedAspectH = vh;
+
+    const parent = this.videoEl.parentElement;
+    if (parent) {
+      parent.style.aspectRatio = `${vw} / ${vh}`;
+    }
+    const baseW = 240;
+    this.overlayCanvas.width = baseW;
+    this.overlayCanvas.height = Math.max(120, Math.round(baseW * (vh / vw)));
   }
 
   async _loadMediaPipeWithTimeout() {
@@ -168,7 +192,6 @@ export class CameraSlapTracker {
         this.engine = 'mediapipe';
         this.onEngineChange('mediapipe', '手掌追踪');
       } else if (this.running && timedOut) {
-        // 如果超时后加载完成了，也悄悄升级为精准手掌追踪
         this.engine = 'mediapipe';
         this.onEngineChange('mediapipe', '手掌追踪', '已升级为精准手掌追踪');
       }
@@ -217,6 +240,7 @@ export class CameraSlapTracker {
     }
     this.overlayCtx.clearRect(0, 0, this.overlayCanvas.width, this.overlayCanvas.height);
     this.onSpeedSample(0);
+    this.onHandMove({ active: false });
   }
 
   _loop() {
@@ -224,6 +248,7 @@ export class CameraSlapTracker {
     const now = performance.now();
 
     if (this.videoEl.readyState >= 2) {
+      this._syncNativeAspect();
       if (this.videoEl.currentTime !== this.lastVideoTime) {
         this.lastVideoTime = this.videoEl.currentTime;
         if (this.engine === 'mediapipe' && this.handLandmarker) {
@@ -255,27 +280,26 @@ export class CameraSlapTracker {
 
     if (!result || !result.landmarks || result.landmarks.length === 0) {
       this.onSpeedSample(0);
+      this.onHandMove({ active: false });
       this._drawTrail(ctx, w, h);
       return;
     }
 
-    // 选运动最快或第一只检测到的手
     const lm = result.landmarks[0];
     const wrist = lm[0];
     const indexMcp = lm[5];
     const midMcp = lm[9];
     const pinkyMcp = lm[17];
 
-    // 镜像坐标，与 PiP 画面所见即所得一致
+    // 镜像坐标，与 PiP 自拍镜面 1:1 对齐（右手在右侧 palmX > 0.5）
     const palmX = 1 - (wrist.x + indexMcp.x + pinkyMcp.x) / 3;
     const palmY = (wrist.y + indexMcp.y + pinkyMcp.y) / 3;
 
-    // 张掌判定
     const scale = Math.hypot(midMcp.x - wrist.x, midMcp.y - wrist.y) || 0.08;
     const tips = [8, 12, 16, 20];
-    const avgTipDist = tips.reduce((acc, idx) => {
-      return acc + Math.hypot(lm[idx].x - wrist.x, lm[idx].y - wrist.y);
-    }, 0) / tips.length;
+    const avgTipDist =
+      tips.reduce((acc, idx) => acc + Math.hypot(lm[idx].x - wrist.x, lm[idx].y - wrist.y), 0) /
+      tips.length;
     const isOpenPalm = avgTipDist / scale > 1.48;
 
     this.palmHistory.push({ x: palmX, y: palmY, t: now, isOpenPalm });
@@ -286,7 +310,7 @@ export class CameraSlapTracker {
 
     this._drawTrail(ctx, w, h);
 
-    // 绘制极简漫画手部骨架
+    // 绘制极简手部骨骼
     ctx.strokeStyle = isOpenPalm ? '#f5b700' : '#ffffff';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
@@ -309,18 +333,39 @@ export class CameraSlapTracker {
       ctx.fillText('张掌加成!', 8, 16);
     }
 
-    if (this.palmHistory.length >= 3) {
+    let vx = 0;
+    let vy = 0;
+    let speedNorm = 0;
+    if (this.palmHistory.length >= 2) {
       const oldest = this.palmHistory[0];
       const dt = Math.max(16, now - oldest.t) / 1000;
-      const vx = (palmX - oldest.x) / dt; // 每秒屏幕宽度比例
-      const vy = (palmY - oldest.y) / dt;
-      const speedNorm = Math.min(1, Math.abs(vx) / 3.2);
-      this.onSpeedSample(speedNorm);
+      vx = (palmX - oldest.x) / dt;
+      vy = (palmY - oldest.y) / dt;
+      speedNorm = Math.min(1, Math.abs(vx) / 3.0);
+    }
 
-      // 当横向挥速明显大于纵向挥速时判定扇耳光
-      if (Math.abs(vx) > 1.38 && Math.abs(vx) > Math.abs(vy) * 1.15) {
-        const dir = vx > 0 ? 1 : -1;
-        this._tryEmitSlap(dir, speedNorm, isOpenPalm, 'mediapipe', now);
+    this.onSpeedSample(speedNorm);
+    // 实时把镜像掌心坐标同步到主画面显示虚拟手掌！
+    this.onHandMove({
+      active: true,
+      x: palmX,
+      y: palmY,
+      vx,
+      isOpenPalm,
+      engine: 'mediapipe',
+    });
+
+    if (this.palmHistory.length >= 3) {
+      const oldest = this.palmHistory[0];
+      if (Math.abs(vx) > 1.28 && Math.abs(vx) > Math.abs(vy) * 1.1) {
+        this._tryEmitSyncedSlap({
+          startX: oldest.x,
+          currX: palmX,
+          speedNorm,
+          isOpenPalm,
+          engine: 'mediapipe',
+          now,
+        });
       }
     }
   }
@@ -330,7 +375,6 @@ export class CameraSlapTracker {
     const mh = this.motionH;
     const mctx = this.motionCtx;
 
-    // 镜像绘制到低分辨率画布
     mctx.save();
     mctx.translate(mw, 0);
     mctx.scale(-1, 1);
@@ -380,6 +424,7 @@ export class CameraSlapTracker {
     const energy = activeCount / total;
     if (energy < 0.025) {
       this.onSpeedSample(0);
+      this.onHandMove({ active: false });
       this._drawTrail(ctx, w, h);
       return;
     }
@@ -393,37 +438,76 @@ export class CameraSlapTracker {
     if (this.trail.length > 12) this.trail.shift();
     this._drawTrail(ctx, w, h);
 
+    this.onHandMove({
+      active: true,
+      x: cx,
+      y: cy,
+      vx: 0,
+      isOpenPalm: energy > 0.15,
+      engine: 'motion',
+    });
+
     if (this.centroidHistory.length >= 2) {
       const prev = this.centroidHistory[Math.max(0, this.centroidHistory.length - 3)];
       const dt = Math.max(16, now - prev.t) / 1000;
       const vx = (cx - prev.x) / dt;
-      const speedNorm = Math.min(1, Math.max(energy * 3.8, Math.abs(vx) / 2.8));
+      const speedNorm = Math.min(1, Math.max(energy * 3.8, Math.abs(vx) / 2.6));
       this.onSpeedSample(speedNorm);
 
-      if (energy > 0.048 && Math.abs(cx - prev.x) > 0.1 && Math.abs(vx) > 0.95) {
-        const dir = vx > 0 ? 1 : -1;
-        this._tryEmitSlap(dir, speedNorm, energy > 0.15, 'motion', now);
+      if (energy > 0.048 && Math.abs(cx - prev.x) > 0.095 && Math.abs(vx) > 0.9) {
+        this._tryEmitSyncedSlap({
+          startX: prev.x,
+          currX: cx,
+          speedNorm,
+          isOpenPalm: energy > 0.15,
+          engine: 'motion',
+          now,
+        });
       }
     }
   }
 
-  _tryEmitSlap(dir, speedNorm, isOpenPalm, engine, now) {
+  /**
+   * 实时同步判定：
+   * 1. 抬手蓄力（从中心向外甩出）不误触发反侧耳光；
+   * 2. 右手在画面右侧往中间扇 -> 击中右侧脸颊('right')；左手在左侧往中间扇 -> 击中左侧脸颊('left')；
+   * 3. 单手挥过中线打到对侧极深处时（currX < 0.36 或 > 0.64 且反向穿过中线）也同步跟随击中对应脸颊。
+   */
+  _tryEmitSyncedSlap({ startX, currX, speedNorm, isOpenPalm, engine, now }) {
     const elapsed = now - this.lastTriggerAt;
-    const minCooldown = engine === 'mediapipe' ? 200 : 230;
+    const minCooldown = engine === 'mediapipe' ? 190 : 220;
     if (elapsed < minCooldown) return;
 
-    // 反向回手抑制：190ms~380ms 内若是反向收手，需要更猛的速度才算第二次抽击
-    if (dir !== this.lastTriggerDir && elapsed < 390 && speedNorm < 0.68) {
+    const startDist = Math.abs(startX - 0.5);
+    const currDist = Math.abs(currX - 0.5);
+    const isMovingInward = currDist < startDist + 0.03;
+    const isStrongCrossCenter = currDist < 0.32 && speedNorm >= 0.55;
+
+    // 过滤纯粹往画面边缘收手/抬手蓄力的动作（避免“右手抬手蓄力却误抽左脸”）
+    if (!isMovingInward && !isStrongCrossCenter && speedNorm < 0.85) {
+      return;
+    }
+
+    // 决定击打侧：完全与手所在镜像半区同步
+    let side;
+    if (currX >= 0.5 && startX >= 0.44) {
+      side = 'right';
+    } else if (currX < 0.5 && startX <= 0.56) {
+      side = 'left';
+    } else {
+      side = currX >= 0.5 ? 'right' : 'left';
+    }
+
+    // 回手短冷却抑制
+    if (side !== this.lastTriggerSide && elapsed < 340 && speedNorm < 0.62) {
       return;
     }
 
     this.lastTriggerAt = now;
-    this.lastTriggerDir = dir;
+    this.lastTriggerSide = side;
     this.palmHistory = [];
     this.centroidHistory = [];
 
-    // 镜像直觉映射：向右挥(dir=+1) 打屏幕左侧脸颊('left')；向左挥(dir=-1) 打右侧脸颊('right')
-    const side = dir > 0 ? 'left' : 'right';
     this.onSlap({
       side,
       speed: Math.max(0.28, Math.min(1, speedNorm)),

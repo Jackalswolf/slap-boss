@@ -137,10 +137,71 @@
             <button id="btn-start-touch" class="comic-btn secondary-btn" type="button">
               直接触屏开抽
             </button>
+            <button id="btn-open-avatar" class="comic-btn tertiary-btn small-btn" type="button">
+              上传老板半身大头照（自动漫改）
+            </button>
           </div>
-          <p class="cover-footnote">
-            摄像头画面仅在本机浏览器实时识别，绝不上传。
+          <p id="avatar-active-tip" class="cover-avatar-tip hidden">
+            已启用自定义漫改老板 · <button id="btn-reset-avatar-inline" class="inline-link-btn" type="button">恢复默认</button>
           </p>
+          <p class="cover-footnote">
+            摄像头与照片处理均在本机浏览器完成，绝不上传。
+          </p>
+        </div>
+      </section>
+
+      <!-- 上传照片 & 本地漫改弹窗 -->
+      <section id="avatar-modal" class="overlay avatar-modal hidden" aria-label="上传自定义老板照片">
+        <div class="avatar-card">
+          <div class="avatar-header">
+            <div class="cal-step-tag">本地智能漫改</div>
+            <h2 class="avatar-title">上传半身大头照</h2>
+            <p class="avatar-sub">需为<strong>单人清晰正脸半身大头照</strong>（露头肩），自动转化为动漫形象并对齐五官用于抽肿变形。</p>
+          </div>
+
+          <input id="avatar-file-input" type="file" accept="image/*" class="hidden" />
+          <div class="avatar-upload-row">
+            <button id="btn-pick-photo" class="comic-btn secondary-btn small-btn" type="button">
+              选择照片 / 拍照
+            </button>
+            <button id="btn-restore-default-boss" class="comic-btn small-btn" type="button">
+              用默认总监
+            </button>
+          </div>
+
+          <div id="avatar-status" class="avatar-status hidden"></div>
+
+          <div class="avatar-preview-box">
+            <canvas id="avatar-preview-canvas" class="avatar-preview-canvas" width="420" height="480"></canvas>
+            <div id="avatar-empty-hint" class="avatar-empty-hint">
+              <div class="portrait-silhouette" aria-hidden="true">
+                <span class="sil-head"></span>
+                <span class="sil-shoulders"></span>
+              </div>
+              <span>请上传正面头肩半身照</span>
+            </div>
+          </div>
+
+          <div id="avatar-controls" class="avatar-controls hidden">
+            <div class="style-pills" role="group" aria-label="漫改风格强度">
+              <button class="style-pill" data-style="light" type="button">轻漫改</button>
+              <button class="style-pill active" data-style="anime" type="button">热血日漫</button>
+              <button class="style-pill" data-style="comic" type="button">暴走漫画</button>
+            </div>
+            <label class="slider-row">
+              <span>缩放</span>
+              <input id="avatar-zoom" type="range" min="0.75" max="1.45" step="0.02" value="1" />
+            </label>
+            <label class="slider-row">
+              <span>上下</span>
+              <input id="avatar-offset-y" type="range" min="-0.35" max="0.35" step="0.02" value="0" />
+            </label>
+          </div>
+
+          <div class="avatar-actions">
+            <button id="btn-avatar-cancel" class="comic-btn small-btn" type="button">取消</button>
+            <button id="btn-avatar-apply" class="comic-btn primary-btn small-btn" type="button" disabled>应用为老板</button>
+          </div>
         </div>
       </section>
 
@@ -150,13 +211,13 @@
           <div class="cal-step-tag" id="cal-step-tag">体感校准</div>
           <h2 id="cal-title" class="cal-title">摆好手机，试挥一巴掌</h2>
           <p id="cal-desc" class="cal-desc">
-            请将手掌伸进右上角小窗画面，<strong>向右挥动</strong>试抽老板左脸！
+            伸出<strong>右手</strong>进右上小窗，主画面手掌会同步跟随，往中间扇一下<strong>右侧脸颊</strong>！
           </p>
           <div class="cal-visual">
             <div class="cal-arrow-track">
-              <span class="cal-hand" id="cal-hand">🤚</span>
-              <span class="cal-dir-arrow" id="cal-dir-arrow">→ → →</span>
-              <span class="cal-target">左脸</span>
+              <span class="cal-target">右脸</span>
+              <span class="cal-dir-arrow" id="cal-dir-arrow">← ← ←</span>
+              <span class="cal-hand cal-hand-right" id="cal-hand">🤚</span>
             </div>
           </div>
           <div id="cal-countdown" class="cal-countdown hidden">3</div>
@@ -178,7 +239,7 @@
           </div>
 
           <div class="poster-preview-wrap">
-            <img id="poster-img" class="poster-img" alt="战绩海报预览" />
+            <img id="poster-img" class="poster-img" width="750" height="1100" alt="战绩海报预览" />
             <p class="poster-save-tip">手机端长按海报即可保存到相册</p>
           </div>
 

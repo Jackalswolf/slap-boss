@@ -21,7 +21,20 @@ export class SlapBossGame {
     this.running = false;
     this.paused = false;
 
+    this.customAvatar = null;
+    this.liveHand = { active: false, x: 0.5, y: 0.5, vx: 0, isOpenPalm: false };
+
     this.state = this._createInitialState('idle');
+  }
+
+  setCustomAvatar(avatar) {
+    this.customAvatar = avatar || null;
+    this.state.customAvatar = this.customAvatar;
+  }
+
+  setLiveHand(hand) {
+    this.liveHand = hand && hand.active ? { ...hand } : { active: false, x: 0.5, y: 0.5, vx: 0, isOpenPalm: false };
+    this.state.liveHand = this.liveHand;
   }
 
   _createInitialState(mode = 'idle') {
@@ -29,6 +42,8 @@ export class SlapBossGame {
       mode, // 'idle' | 'calibrating' | 'playing' | 'fever' | 'victory' | 'defeat'
       time: 0,
       elapsedSec: 0,
+      customAvatar: this.customAvatar,
+      liveHand: this.liveHand,
 
       leftSwell: 0,
       rightSwell: 0,
@@ -41,6 +56,7 @@ export class SlapBossGame {
       comboTimer: 0,
       totalSlaps: 0,
       puaInterrupted: 0,
+      lastHitSide: 'left',
 
       // 弹簧物理参数
       headAngle: 0,
@@ -78,18 +94,19 @@ export class SlapBossGame {
       bubbleText: mode === 'playing' ? pickRandom(QUOTES.intro) : '',
       bubbleTimer: mode === 'playing' ? 2.4 : 0,
 
-      // 格挡护盾与 PUA 读条
+      // 格挡护盾与 PUA 读条（高频动态对抗）
       shieldActive: false,
       shieldSide: 'left',
       shieldType: 'pot',
       shieldTimer: 0,
+      shieldTelegraph: 0,
       shieldBounce: 0,
-      nextShieldCooldown: 2.9,
+      nextShieldCooldown: CONFIG.shieldFirstCooldown,
 
       puaActive: false,
       puaDuration: 3.8,
       puaRemaining: 0,
-      nextPuaCooldown: 5.2,
+      nextPuaCooldown: CONFIG.puaFirstCooldown,
 
       symmetryTauntCooldown: 0,
       victory: false,
@@ -109,6 +126,8 @@ export class SlapBossGame {
       if (!this.paused) {
         this._update(dt);
       }
+      this.state.customAvatar = this.customAvatar;
+      this.state.liveHand = this.liveHand;
       this.renderer.render(this.state);
       this.rafId = requestAnimationFrame(tick);
     };
@@ -150,6 +169,7 @@ export class SlapBossGame {
 
   getSnapshotForPoster() {
     return {
+      customAvatar: this.customAvatar,
       leftSwell: this.state.leftSwell,
       rightSwell: this.state.rightSwell,
       glassesGone: this.state.glassesGone,
@@ -187,6 +207,7 @@ export class SlapBossGame {
     if (s.mode !== 'playing' && s.mode !== 'fever') return;
 
     s.totalSlaps += 1;
+    s.lastHitSide = side;
     const dir = side === 'left' ? 1 : -1;
 
     // 1. 若老板正在 PUA 念经读条 -> 任意狠抽直接打断施法！
@@ -196,7 +217,8 @@ export class SlapBossGame {
       s.puaInterrupted += 1;
       s.stunTimer = CONFIG.stunAfterInterrupt;
       s.mood = Math.min(CONFIG.maxMood, s.mood + CONFIG.interruptHeal);
-      s.nextPuaCooldown = 6.2 + Math.random() * 2.8;
+      s.nextPuaCooldown =
+        CONFIG.puaCooldownMin + Math.random() * (CONFIG.puaCooldownMax - CONFIG.puaCooldownMin);
 
       const dmg = (CONFIG.baseDamageMax * CONFIG.interruptDamageMult) * (isOpenPalm ? CONFIG.openPalmBonus : 1);
       this._addSwell(side, dmg);
@@ -221,10 +243,9 @@ export class SlapBossGame {
       return;
     }
 
-    // 2. 格挡护盾判定（仅非 Fever 期间）
-    if (s.mode === 'playing' && s.shieldActive) {
+    // 2. 格挡护盾判定（仅非 Fever 期间，且短暂起手预警结束后才生效）
+    if (s.mode === 'playing' && s.shieldActive && s.shieldTelegraph <= 0) {
       if (side === s.shieldSide) {
-        // 误打护盾：扣情绪值 5，断连击，弹回
         s.mood = Math.max(0, s.mood - CONFIG.blockPenalty);
         s.combo = 0;
         s.comboTimer = 0;
@@ -244,9 +265,10 @@ export class SlapBossGame {
         return;
       }
 
-      // 打中未防御侧：破防并震飞护盾
+      // 打中未防御侧：破防并震飞护盾（老板很快会再次举盾）
       s.shieldActive = false;
-      s.nextShieldCooldown = 4.6 + Math.random() * 2.5;
+      s.nextShieldCooldown =
+        CONFIG.shieldCooldownMin + Math.random() * (CONFIG.shieldCooldownMax - CONFIG.shieldCooldownMin);
       this._addSwell(side, CONFIG.shieldBreakBonus);
       this._spawnPopText(cx, cy - 90 * scale, '破防!', PALETTE.moodGreen, 38);
       this._setBubble(pickRandom(QUOTES.blockBroken), 1.6);
@@ -452,41 +474,52 @@ export class SlapBossGame {
 
     if (total >= CONFIG.glassesCrackThreshold && !s.glassesCrackedPlayed) {
       s.glassesCrackedPlayed = true;
-      this.audio.playGlassBreak();
-      this._spawnPopText(cx, cy - 86, '镜片裂了!', PALETTE.cream, 30);
+      if (!s.customAvatar) {
+        this.audio.playGlassBreak();
+        this._spawnPopText(cx, cy - 86, '镜片裂了!', PALETTE.cream, 30);
+      } else {
+        this.audio.playSwellPop();
+        this._spawnPopText(cx, cy - 86, '开始肿啦!', PALETTE.feverGold, 30);
+      }
     }
 
     if (total >= CONFIG.glassesFlyThreshold && !s.glassesGone) {
       s.glassesGone = true;
-      this.audio.playGlassBreak();
-      s.props.push({
-        kind: 'glasses',
-        x: cx,
-        y: cy - 18,
-        vx: 260,
-        vy: -320,
-        rot: 0,
-        vrot: 10,
-        scale: 1,
-        alpha: 1,
-      });
+      if (!s.customAvatar) {
+        this.audio.playGlassBreak();
+        s.props.push({
+          kind: 'glasses',
+          x: cx,
+          y: cy - 18,
+          vx: 260,
+          vy: -320,
+          rot: 0,
+          vrot: 10,
+          scale: 1,
+          alpha: 1,
+        });
+      }
     }
 
     if (total >= CONFIG.wigFlyThreshold && !s.wigGone) {
       s.wigGone = true;
       this.audio.playSwellPop();
-      s.props.push({
-        kind: 'wig',
-        x: cx,
-        y: cy - 75,
-        vx: -170,
-        vy: -420,
-        rot: 0,
-        vrot: -8.5,
-        scale: 1,
-        alpha: 1,
-      });
-      this._spawnPopText(cx, cy - 120, '假发掀飞!!', PALETTE.feverGold, 38);
+      if (!s.customAvatar) {
+        s.props.push({
+          kind: 'wig',
+          x: cx,
+          y: cy - 75,
+          vx: -170,
+          vy: -420,
+          rot: 0,
+          vrot: -8.5,
+          scale: 1,
+          alpha: 1,
+        });
+        this._spawnPopText(cx, cy - 120, '假发掀飞!!', PALETTE.feverGold, 38);
+      } else {
+        this._spawnPopText(cx, cy - 120, '鼻青脸肿!!', PALETTE.feverGold, 38);
+      }
       this._tryFlyTooth(cx, cy + 28, 1, true);
     }
 
@@ -680,8 +713,8 @@ export class SlapBossGame {
         if (s.feverTimer <= 0) {
           s.mode = 'playing';
           s.fever = 0;
-          s.nextShieldCooldown = 3.2;
-          s.nextPuaCooldown = 4.2;
+          s.nextShieldCooldown = 1.6;
+          s.nextPuaCooldown = 3.8;
         }
       } else {
         this._updateBossAI(dt);
@@ -696,10 +729,14 @@ export class SlapBossGame {
 
     // 护盾状态倒计时
     if (s.shieldActive) {
+      if (s.shieldTelegraph > 0) {
+        s.shieldTelegraph = Math.max(0, s.shieldTelegraph - dt);
+      }
       s.shieldTimer -= dt;
       if (s.shieldTimer <= 0) {
         s.shieldActive = false;
-        s.nextShieldCooldown = 4.6 + Math.random() * 2.8;
+        s.nextShieldCooldown =
+          CONFIG.shieldCooldownMin + Math.random() * (CONFIG.shieldCooldownMax - CONFIG.shieldCooldownMin);
       }
       return;
     }
@@ -712,7 +749,8 @@ export class SlapBossGame {
         s.mood = Math.max(0, s.mood - CONFIG.puaPenalty);
         s.combo = 0;
         s.shakeMag = 11;
-        s.nextPuaCooldown = 6.5 + Math.random() * 3.0;
+        s.nextPuaCooldown =
+          CONFIG.puaCooldownMin + Math.random() * (CONFIG.puaCooldownMax - CONFIG.puaCooldownMin);
         this.audio.playPuaWarning();
         this._setBubble(pickRandom(QUOTES.puaLanded), 1.8);
         this._spawnPopText(
@@ -746,15 +784,22 @@ export class SlapBossGame {
 
     if (s.nextShieldCooldown <= 0) {
       s.shieldActive = true;
-      // 优先挡住目前肿得更厉害那一侧，迫使玩家抽另一侧
-      if (s.leftSwell - s.rightSwell >= 14) s.shieldSide = 'left';
-      else if (s.rightSwell - s.leftSwell >= 14) s.shieldSide = 'right';
-      else s.shieldSide = Math.random() < 0.5 ? 'left' : 'right';
+      s.shieldTelegraph = CONFIG.shieldTelegraphSec;
+      // 优先格挡玩家刚才一直猛抽那一侧或更肿那一侧，迫使玩家灵活换边
+      if (Math.random() < 0.65 && s.lastHitSide) {
+        s.shieldSide = s.lastHitSide;
+      } else if (s.leftSwell - s.rightSwell >= 10) {
+        s.shieldSide = 'left';
+      } else if (s.rightSwell - s.leftSwell >= 10) {
+        s.shieldSide = 'right';
+      } else {
+        s.shieldSide = Math.random() < 0.5 ? 'left' : 'right';
+      }
 
       s.shieldType = Math.random() < 0.5 ? 'pot' : 'ppt';
       s.shieldTimer =
         CONFIG.shieldDurationMin + Math.random() * (CONFIG.shieldDurationMax - CONFIG.shieldDurationMin);
-      this._setBubble(pickRandom(QUOTES.blockTaunt), 1.9);
+      this._setBubble(pickRandom(QUOTES.blockTaunt), 1.6);
     }
   }
 

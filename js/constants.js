@@ -18,36 +18,46 @@ export const PALETTE = {
 
 export const CONFIG = {
   maxMood: 100,
-  blockPenalty: 5,       // 偏休闲：误打护盾 -5
-  puaPenalty: 15,        // 偏休闲：PUA 完整念完 -15
+  blockPenalty: 6,       // 误打护盾 -6
+  puaPenalty: 15,        // PUA 完整念完 -15
   interruptHeal: 10,     // 打断 PUA 施法 +10
-  comboHealStep: 10,     // 每 10 连击回复情绪
+  comboHealStep: 8,      // 每 8 连击回复情绪
   comboHealAmount: 5,
 
-  baseDamageMin: 5.2,
-  baseDamageMax: 8.6,
-  openPalmBonus: 1.25,
-  critMultiplier: 1.55,
+  // 调慢涨肿速度：约 55~75 巴掌彻底抽成猪头，爽感更持久
+  baseDamageMin: 2.0,
+  baseDamageMax: 3.4,
+  openPalmBonus: 1.15,
+  critMultiplier: 1.32,
   critSpeedThreshold: 0.72,
-  interruptDamageMult: 2.0,
-  feverDamageMult: 1.8,
+  interruptDamageMult: 1.45,
+  feverDamageMult: 1.35,
 
-  symmetryWarnDiff: 35,  // 左右脸肿胀差 >= 35% 提示对称抽
-  shieldBreakBonus: 3.5, // 抽未防御侧顺带破盾额外伤害
+  symmetryWarnDiff: 32,  // 左右脸肿胀差 >= 32% 提示对称抽
+  shieldBreakBonus: 1.2, // 抽未防御侧顺带破盾额外伤害
 
-  feverChargeNormal: 8.5,
-  feverChargeCrit: 14,
-  feverChargeInterrupt: 24,
-  feverDuration: 5.0,
+  feverChargeNormal: 4.5,
+  feverChargeCrit: 7.5,
+  feverChargeInterrupt: 14,
+  feverDuration: 4.2,
 
-  shieldDurationMin: 3.0,
-  shieldDurationMax: 3.9,
+  // 提高格挡技能频次
+  shieldFirstCooldown: 1.6,
+  shieldCooldownMin: 1.5,
+  shieldCooldownMax: 2.6,
+  shieldDurationMin: 2.4,
+  shieldDurationMax: 3.4,
+  shieldTelegraphSec: 0.28, // 抬盾起手短暂预警，反应快可避免误打
+
+  puaFirstCooldown: 3.8,
+  puaCooldownMin: 4.2,
+  puaCooldownMax: 6.2,
   puaDurationMin: 3.4,
   puaDurationMax: 4.3,
 
-  stunAfterInterrupt: 1.25,
+  stunAfterInterrupt: 1.05,
   comboTimeout: 2.35,
-  maxHandprints: 14,
+  maxHandprints: 16,
   maxLostTeeth: 4,
 
   glassesCrackThreshold: 25,
@@ -156,8 +166,8 @@ export function clamp(val, min, max) {
 export function computeStars({ won, elapsedSec, mood, leftSwell, rightSwell }) {
   if (!won) return 0;
   const diff = Math.abs(leftSwell - rightSwell);
-  if (elapsedSec <= 35 && mood >= 75 && diff <= 28) return 3;
-  if (elapsedSec <= 55 || mood >= 45) return 2;
+  if (elapsedSec <= 65 && mood >= 70 && diff <= 28) return 3;
+  if (elapsedSec <= 100 || mood >= 40) return 2;
   return 1;
 }
 

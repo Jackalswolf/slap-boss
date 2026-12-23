@@ -1,4 +1,5 @@
 import { AudioEngine } from './audio.js';
+import { AvatarManager } from './avatar.js';
 import { BossRenderer } from './bossRenderer.js';
 import { CameraSlapTracker } from './camera.js';
 import { CONFIG, clamp } from './constants.js';
@@ -6,6 +7,11 @@ import { SlapBossGame } from './game.js';
 import { generateBattlePoster } from './poster.js';
 
 const $ = (id) => document.getElementById(id);
+
+// 根据 URL 参数切换桌面宽屏展示风格（手机默认全屏原汁原味）
+if (new URLSearchParams(window.location.search).get('view') === 'desktop') {
+  document.body.classList.add('desktop-view');
+}
 
 const els = {
   gameCanvas: $('game-canvas'),
@@ -49,6 +55,22 @@ const els = {
   startScreen: $('start-screen'),
   btnStartCamera: $('btn-start-camera'),
   btnStartTouch: $('btn-start-touch'),
+  btnOpenAvatar: $('btn-open-avatar'),
+  avatarActiveTip: $('avatar-active-tip'),
+  btnResetAvatarInline: $('btn-reset-avatar-inline'),
+
+  avatarModal: $('avatar-modal'),
+  avatarFileInput: $('avatar-file-input'),
+  btnPickPhoto: $('btn-pick-photo'),
+  btnRestoreDefaultBoss: $('btn-restore-default-boss'),
+  avatarStatus: $('avatar-status'),
+  avatarPreviewCanvas: $('avatar-preview-canvas'),
+  avatarEmptyHint: $('avatar-empty-hint'),
+  avatarControls: $('avatar-controls'),
+  avatarZoom: $('avatar-zoom'),
+  avatarOffsetY: $('avatar-offset-y'),
+  btnAvatarCancel: $('btn-avatar-cancel'),
+  btnAvatarApply: $('btn-avatar-apply'),
 
   calOverlay: $('calibration-overlay'),
   calStepTag: $('cal-step-tag'),
@@ -71,6 +93,7 @@ const els = {
 };
 
 const audio = new AudioEngine();
+const avatarMgr = new AvatarManager();
 const renderer = new BossRenderer(els.gameCanvas);
 
 let inputMode = 'touch'; // 'touch' | 'camera'
@@ -79,6 +102,12 @@ let countdownTimerId = 0;
 let toastTimerId = 0;
 let lastPosterDataUrl = '';
 let lastPosterCanvas = null;
+
+// 自定义漫改头像编辑状态
+let pendingSession = null;
+let pendingAvatar = null;
+let selectedStyle = 'anime';
+let previewDebounceId = 0;
 
 function syncMuteIcon() {
   const muted = audio.isMuted();
@@ -98,12 +127,73 @@ function showToast(msg, duration = 2800) {
 
 function updateInputModeUI() {
   const isCam = inputMode === 'camera';
+  const isDesktop = document.body.classList.contains('desktop-view');
   els.btnModeToggle.textContent = isCam ? '体感中' : '触屏';
   els.btnModeToggle.classList.toggle('camera-active', isCam);
   els.pipPanel.classList.toggle('hidden', !isCam);
-  els.controlHint.textContent = isCam
-    ? '对着镜头左右挥掌开扇（也可直接触屏补刀）'
-    : '左右滑动甩巴掌 · 点击脸颊快速连抽';
+  const baseHint = isCam
+    ? '主画面虚拟手掌实时同步，右手打右脸 / 左手打左脸'
+    : '点击或滑动左/右脸颊开抽';
+  els.controlHint.textContent = isDesktop
+    ? `${baseHint} · 键盘 A/← 左脸，D/→ 右脸`
+    : baseHint;
+}
+
+function setAvatarStatus(kind, text) {
+  if (!text) {
+    els.avatarStatus.classList.add('hidden');
+    return;
+  }
+  els.avatarStatus.className = `avatar-status ${kind}`;
+  els.avatarStatus.textContent = text;
+}
+
+function clearAvatarPreview() {
+  const ctx = els.avatarPreviewCanvas.getContext('2d');
+  ctx.clearRect(0, 0, els.avatarPreviewCanvas.width, els.avatarPreviewCanvas.height);
+  els.avatarEmptyHint.classList.remove('hidden');
+  els.avatarControls.classList.add('hidden');
+  els.btnAvatarApply.disabled = true;
+  pendingSession = null;
+  pendingAvatar = null;
+}
+
+function renderPendingAvatarPreview() {
+  if (!pendingSession) return;
+  const zoom = Number(els.avatarZoom.value) || 1;
+  const offsetY = Number(els.avatarOffsetY.value) || 0;
+  pendingAvatar = avatarMgr.buildAnimeAvatar(pendingSession, {
+    style: selectedStyle,
+    zoom,
+    offsetY,
+  });
+
+  const pctx = els.avatarPreviewCanvas.getContext('2d');
+  pctx.clearRect(0, 0, els.avatarPreviewCanvas.width, els.avatarPreviewCanvas.height);
+  pctx.drawImage(
+    pendingAvatar.canvas,
+    0,
+    0,
+    els.avatarPreviewCanvas.width,
+    els.avatarPreviewCanvas.height
+  );
+
+  els.avatarEmptyHint.classList.add('hidden');
+  els.avatarControls.classList.remove('hidden');
+  els.btnAvatarApply.disabled = false;
+}
+
+function schedulePreviewRender() {
+  clearTimeout(previewDebounceId);
+  previewDebounceId = setTimeout(renderPendingAvatarPreview, 60);
+}
+
+function syncAvatarActiveUI() {
+  const active = Boolean(game.customAvatar);
+  els.avatarActiveTip.classList.toggle('hidden', !active);
+  els.btnOpenAvatar.textContent = active
+    ? '更换自定义漫改老板照片'
+    : '上传老板半身大头照（自动漫改）';
 }
 
 const game = new SlapBossGame({
@@ -127,6 +217,9 @@ const cameraTracker = new CameraSlapTracker({
       isOpenPalm: evt.isOpenPalm,
       source: evt.engine,
     });
+  },
+  onHandMove: (hand) => {
+    game.setLiveHand(hand);
   },
   onEngineChange: (_engine, label, notice) => {
     els.pipEngineLabel.textContent = label;
@@ -156,7 +249,6 @@ function updateHud(h) {
     els.comboBadge.classList.remove('hidden');
     if (els.comboNum.textContent !== String(h.combo)) {
       els.comboNum.textContent = String(h.combo);
-      // 重新触发轻弹动画
       els.comboBadge.style.animation = 'none';
       void els.comboBadge.offsetWidth;
       els.comboBadge.style.animation = '';
@@ -188,6 +280,7 @@ function updateHud(h) {
 function showBattleHud() {
   els.startScreen.classList.add('hidden');
   els.calOverlay.classList.add('hidden');
+  els.avatarModal.classList.add('hidden');
   els.resultModal.classList.add('hidden');
   els.hud.classList.remove('hidden');
   els.bottomHud.classList.remove('hidden');
@@ -197,7 +290,7 @@ function showBattleHud() {
 function startCalibrationCountdown() {
   els.calStepTag.textContent = '校准成功';
   els.calTitle.textContent = '手感爆棚，准备开抽!';
-  els.calDesc.textContent = '记住：向右挥打左脸，向左挥打右脸，打断 PUA 还能回血！';
+  els.calDesc.textContent = '手掌在右侧打右脸、在左侧打左脸，挡住一边就换另一边！';
   els.calCountdown.classList.remove('hidden');
 
   let count = 3;
@@ -226,7 +319,8 @@ async function beginWithCamera() {
   els.calCountdown.classList.add('hidden');
   els.calStepTag.textContent = '体感校准';
   els.calTitle.textContent = '摆好手机，试挥一巴掌';
-  els.calDesc.innerHTML = '请将手掌伸进右上角小窗画面，<strong>向右挥动</strong>试抽老板左脸！';
+  els.calDesc.innerHTML =
+    '伸出<strong>右手</strong>进右上小窗，主画面手掌会同步跟随，往中间扇一下<strong>右侧脸颊</strong>！';
 
   els.hud.classList.remove('hidden');
   els.bottomHud.classList.add('hidden');
@@ -240,7 +334,6 @@ async function beginWithCamera() {
 
   const ok = await cameraTracker.start('mediapipe');
   if (!ok) {
-    // 保持校准浮层展示友好错误提示，方便一键切换触屏
     els.pipPanel.classList.add('hidden');
     return;
   }
@@ -257,6 +350,7 @@ function beginWithTouch() {
   clearInterval(countdownTimerId);
   countdownTimerId = 0;
   cameraTracker.stop();
+  game.setLiveHand({ active: false });
   const wasActiveBattle =
     (game.state.mode === 'playing' || game.state.mode === 'fever') && game.state.elapsedSec > 0;
   inputMode = 'touch';
@@ -277,7 +371,7 @@ function handleGameEnd(summary, bossSnapshot) {
     ? '★'.repeat(summary.stars) + '☆'.repeat(3 - summary.stars)
     : '情绪耗尽';
   els.resultTitle.textContent = summary.won
-    ? '画饼总监已跪地求饶'
+    ? '已肿成标准猪头求饶!'
     : '今天先忍一手，明天再抽他';
 
   const symmetry = Math.max(0, Math.round(100 - Math.abs(summary.leftSwell - summary.rightSwell)));
@@ -301,7 +395,87 @@ function handleGameEnd(summary, bossSnapshot) {
   els.resultModal.classList.remove('hidden');
 }
 
-// 绑定 UI 按钮
+// ===== 上传照片与漫改弹窗事件 =====
+els.btnOpenAvatar.addEventListener('click', () => {
+  setAvatarStatus('', '');
+  els.avatarModal.classList.remove('hidden');
+});
+
+els.btnPickPhoto.addEventListener('click', () => {
+  els.avatarFileInput.value = '';
+  els.avatarFileInput.click();
+});
+
+els.avatarFileInput.addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+
+  setAvatarStatus('warn', '正在校验半身大头照并生成动漫形象…');
+  els.btnAvatarApply.disabled = true;
+
+  try {
+    const res = await avatarMgr.loadAndValidateFile(file);
+    if (!res.ok) {
+      clearAvatarPreview();
+      setAvatarStatus('error', res.error);
+      return;
+    }
+
+    pendingSession = res;
+    els.avatarZoom.value = '1';
+    els.avatarOffsetY.value = '0';
+    renderPendingAvatarPreview();
+
+    if (res.verified) {
+      setAvatarStatus('ok', '校验通过！已自动识别正脸并转化为动漫形象（特征已保留）。可切换风格或微调缩放。');
+    } else {
+      setAvatarStatus('warn', res.warning || '已生成本地漫改预览，请确认照片为正面半身大头照并对齐。');
+    }
+  } catch (err) {
+    clearAvatarPreview();
+    setAvatarStatus('error', (err && err.message) || '照片处理失败，请换一张清晰正面照重试。');
+  }
+});
+
+document.querySelectorAll('.style-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.style-pill').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    selectedStyle = btn.dataset.style || 'anime';
+    renderPendingAvatarPreview();
+  });
+});
+
+els.avatarZoom.addEventListener('input', schedulePreviewRender);
+els.avatarOffsetY.addEventListener('input', schedulePreviewRender);
+
+els.btnAvatarApply.addEventListener('click', () => {
+  if (!pendingAvatar) return;
+  game.setCustomAvatar(pendingAvatar);
+  syncAvatarActiveUI();
+  els.avatarModal.classList.add('hidden');
+  showToast('已换上你的自定义漫改老板！', 2200);
+});
+
+els.btnRestoreDefaultBoss.addEventListener('click', () => {
+  game.setCustomAvatar(null);
+  clearAvatarPreview();
+  syncAvatarActiveUI();
+  setAvatarStatus('ok', '已恢复为默认“画饼总监”');
+});
+
+els.btnResetAvatarInline.addEventListener('click', () => {
+  game.setCustomAvatar(null);
+  clearAvatarPreview();
+  syncAvatarActiveUI();
+  showToast('已恢复默认“画饼总监”', 1600);
+});
+
+els.btnAvatarCancel.addEventListener('click', () => {
+  els.avatarModal.classList.add('hidden');
+});
+
+// ===== 游戏流程按钮 =====
 els.btnStartCamera.addEventListener('click', beginWithCamera);
 els.btnStartTouch.addEventListener('click', beginWithTouch);
 
@@ -329,6 +503,7 @@ els.btnModeToggle.addEventListener('click', () => {
   audio.unlock();
   if (inputMode === 'camera') {
     cameraTracker.stop();
+    game.setLiveHand({ active: false });
     inputMode = 'touch';
     updateInputModeUI();
     showToast('已切换为触屏模式', 1600);
@@ -377,12 +552,12 @@ els.btnSharePoster.addEventListener('click', async () => {
         });
       }
     } catch {
-      // 用户取消分享时静默处理
+      // 用户取消分享静默忽略
     }
   }, 'image/png');
 });
 
-// 触屏滑屏 & 点击左右脸颊兜底（也支持体感模式随时触屏补刀）
+// 触屏滑屏 & 点击左右脸颊（与右手在右/左手在左完全同步）
 let pointerStart = null;
 els.gameCanvas.addEventListener('pointerdown', (e) => {
   audio.unlock();
@@ -403,10 +578,13 @@ els.gameCanvas.addEventListener('pointermove', (e) => {
   if (!pointerStart || e.pointerId !== pointerStart.id || pointerStart.swiped) return;
   const dx = e.clientX - pointerStart.x;
   const dy = e.clientY - pointerStart.y;
-  if (Math.hypot(dx, dy) >= 42 && Math.abs(dx) > Math.abs(dy) * 0.8) {
+  if (Math.hypot(dx, dy) >= 38 && Math.abs(dx) > Math.abs(dy) * 0.8) {
     const dt = Math.max(16, performance.now() - pointerStart.t);
     const speed = clamp((Math.abs(dx) / dt) / 1.45, 0.38, 1);
-    const side = dx > 0 ? 'left' : 'right';
+    const rect = els.gameCanvas.getBoundingClientRect();
+    const startRelX = (pointerStart.x - rect.left) / Math.max(1, rect.width);
+    // 手从右侧起滑打右脸，从左侧起滑打左脸，完全所见即所得
+    const side = startRelX >= 0.5 ? 'right' : 'left';
     pointerStart.swiped = true;
     game.triggerSlap({ side, speed, isOpenPalm: speed > 0.72, source: 'swipe' });
   }
@@ -449,4 +627,5 @@ document.addEventListener('visibilitychange', () => {
 });
 
 syncMuteIcon();
+syncAvatarActiveUI();
 game.startLoop();

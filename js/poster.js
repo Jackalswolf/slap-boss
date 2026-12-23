@@ -75,7 +75,9 @@ export function generateBattlePoster(summary, bossSnapshot) {
   ctx.stroke();
   ctx.clip();
 
-  drawBossPortrait(ctx, W / 2, 452, 1.32, {
+  const portraitScale = bossSnapshot.customAvatar ? 1.08 : 1.32;
+  const portraitCy = bossSnapshot.customAvatar ? 430 : 452;
+  drawBossPortrait(ctx, W / 2, portraitCy, portraitScale, {
     ...bossSnapshot,
     headAngle: summary.won ? 0.14 : -0.06,
     headX: 0,

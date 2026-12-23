@@ -168,9 +168,302 @@ function drawWigShape(ctx) {
 }
 
 /**
+ * 自定义本地漫改半身大头照绘制：
+ * 1. 保持原始 420:480 宽高比绝不拉伸压扁
+ * 2. 通过水平分条膨胀（以鼻中线 splitX 为界）让左右脸颊各自独立鼓包肿胀
+ * 3. 在 MediaPipe 检测到的五官关键点上叠加红肿、巴掌印、淤青、创可贴、X眼、瀑布泪、猪鼻、香肠嘴与投降白旗
+ */
+function drawCustomAnimeBoss(ctx, cx, cy, scale, s) {
+  const av = s.customAvatar;
+  const f = av.features;
+  const leftRatio = Math.min(1, s.leftSwell / 100);
+  const rightRatio = Math.min(1, s.rightSwell / 100);
+  const totalRatio = (leftRatio + rightRatio) / 2;
+  const isPig = totalRatio >= CONFIG.pigThreshold / 100;
+  const isHurt = s.hurtTimer > 0;
+  const isStunned = s.stunTimer > 0;
+
+  const boxW = 308;
+  const boxH = Math.round(boxW * (av.height / av.width)); // 严格保持 420:480 等比防变形
+  const mapX = (px) => (px / av.width - 0.5) * boxW;
+  const mapY = (py) => (py / av.height - 0.45) * boxH;
+
+  ctx.save();
+  ctx.translate(cx + (s.headX || 0) * scale * 0.42, cy + (s.headY || 0) * scale * 0.24);
+  ctx.scale(scale, scale);
+
+  // 投降小白旗
+  if (s.victory || totalRatio >= 0.92) {
+    ctx.save();
+    ctx.translate(126, 86);
+    ctx.rotate(Math.sin((s.time || 0) * 7) * 0.18 + 0.18);
+    ctx.strokeStyle = PALETTE.ink;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(0, 74);
+    ctx.lineTo(0, -104);
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.cream;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -102);
+    ctx.quadraticCurveTo(32, -114, 66, -96);
+    ctx.lineTo(62, -48);
+    ctx.quadraticCurveTo(28, -60, 0, -48);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.slapRedDark;
+    ctx.font = 'bold 20px "Noto Sans SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('我错', 32, -76);
+    ctx.fillText('了!', 32, -55);
+    ctx.restore();
+  }
+
+  ctx.save();
+  const angle = s.headAngle || 0;
+  const breath = Math.sin((s.time || 0) * 2.4) * 2.2;
+  ctx.translate(0, breath);
+  ctx.rotate(angle);
+  const squeezeX = 1 + (s.squashX || 0);
+  const squeezeY = 1 - (s.squashX || 0) * 0.6;
+  ctx.scale(squeezeX, squeezeY);
+
+  // 漫画肖像圆角硬阴影底框
+  const frameX = -boxW / 2;
+  const frameY = -boxH * 0.45;
+  ctx.fillStyle = PALETTE.ink;
+  drawRoundedRect(ctx, frameX + 7, frameY + 7, boxW, boxH, 30);
+  ctx.fill();
+
+  ctx.save();
+  drawRoundedRect(ctx, frameX, frameY, boxW, boxH, 30);
+  ctx.fillStyle = '#efe4cc';
+  ctx.fill();
+  ctx.clip();
+
+  // 分条水平肿胀变形（保留脸型五官相似度，仅让左右脸颊各自鼓胀）
+  const strips = 30;
+  const srcStripH = av.height / strips;
+  const dstStripH = boxH / strips;
+  const splitSrcX = Math.max(av.width * 0.28, Math.min(av.width * 0.72, f.nose.x));
+  const splitDstX = mapX(splitSrcX);
+  const leftDstW = splitDstX - frameX;
+  const rightDstW = (frameX + boxW) - splitDstX;
+  const lCheekSrcY = f.leftCheek.y;
+  const rCheekSrcY = f.rightCheek.y;
+  const sigma = Math.max(55, f.faceH * 0.38);
+  const lAmt = leftRatio * 34 + (s.leftBounce || 0) * 14;
+  const rAmt = rightRatio * 34 + (s.rightBounce || 0) * 14;
+
+  for (let i = 0; i < strips; i += 1) {
+    const sy = i * srcStripH;
+    const dy = frameY + i * dstStripH;
+    const midY = sy + srcStripH * 0.5;
+    const wl = Math.exp(-Math.pow(midY - lCheekSrcY, 2) / (2 * sigma * sigma));
+    const wr = Math.exp(-Math.pow(midY - rCheekSrcY, 2) / (2 * sigma * sigma));
+    const bulgeL = lAmt * wl;
+    const bulgeR = rAmt * wr;
+
+    // 左半条向外膨胀
+    ctx.drawImage(
+      av.canvas,
+      0, sy, splitSrcX, srcStripH + 0.6,
+      frameX - bulgeL, dy, leftDstW + bulgeL + 0.8, dstStripH + 0.9
+    );
+    // 右半条向外膨胀
+    ctx.drawImage(
+      av.canvas,
+      splitSrcX, sy, av.width - splitSrcX, srcStripH + 0.6,
+      splitDstX - 0.5, dy, rightDstW + bulgeR + 0.8, dstStripH + 0.9
+    );
+  }
+
+  // 对齐五官位置坐标
+  const lcx = mapX(f.leftCheek.x) - lAmt * 0.28;
+  const lcy = mapY(f.leftCheek.y);
+  const rcx = mapX(f.rightCheek.x) + rAmt * 0.28;
+  const rcy = mapY(f.rightCheek.y);
+  const lex = mapX(f.leftEye.x);
+  const ley = mapY(f.leftEye.y);
+  const rex = mapX(f.rightEye.x);
+  const rey = mapY(f.rightEye.y);
+  const nx = mapX(f.nose.x);
+  const ny = mapY(f.nose.y);
+  const mx = mapX(f.mouth.x);
+  const my = mapY(f.mouth.y);
+
+  // 左右脸颊红肿光泽
+  if (leftRatio > 0.04) {
+    const lg = ctx.createRadialGradient(lcx, lcy, 6, lcx, lcy, 58 + leftRatio * 28);
+    lg.addColorStop(0, `rgba(230, 57, 70, ${0.22 + leftRatio * 0.52})`);
+    lg.addColorStop(0.65, `rgba(255, 111, 125, ${0.1 + leftRatio * 0.3})`);
+    lg.addColorStop(1, 'rgba(255, 111, 125, 0)');
+    ctx.fillStyle = lg;
+    ctx.beginPath();
+    ctx.arc(lcx, lcy, 62 + leftRatio * 28, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (rightRatio > 0.04) {
+    const rg = ctx.createRadialGradient(rcx, rcy, 6, rcx, rcy, 58 + rightRatio * 28);
+    rg.addColorStop(0, `rgba(230, 57, 70, ${0.22 + rightRatio * 0.52})`);
+    rg.addColorStop(0.65, `rgba(255, 111, 125, ${0.1 + rightRatio * 0.3})`);
+    rg.addColorStop(1, 'rgba(255, 111, 125, 0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(rcx, rcy, 62 + rightRatio * 28, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 持久红巴掌印跟随脸颊膨胀
+  if (s.handprints && s.handprints.length > 0) {
+    s.handprints.forEach((hp) => {
+      const baseX = hp.side === 'left' ? lcx : rcx;
+      const baseY = hp.side === 'left' ? lcy : rcy;
+      const jitterX = hp.ox * 0.22;
+      const jitterY = (hp.oy - 32) * 0.48;
+      drawHandprintShape(ctx, baseX + jitterX, baseY + jitterY, hp.scale * 0.86, hp.rot, hp.alpha, hp.side === 'left' ? 1 : -1);
+    });
+  }
+
+  // 淤青眼眶
+  if (leftRatio >= CONFIG.bruiseThreshold / 100) {
+    ctx.fillStyle = `rgba(108, 92, 231, ${Math.min(0.45, (leftRatio - 0.4) * 0.72)})`;
+    ctx.beginPath();
+    ctx.ellipse(lex, ley + 4, 24, 15, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (rightRatio >= CONFIG.bruiseThreshold / 100) {
+    ctx.fillStyle = `rgba(108, 92, 231, ${Math.min(0.45, (rightRatio - 0.4) * 0.72)})`;
+    ctx.beginPath();
+    ctx.ellipse(rex, rey + 4, 24, 15, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 受击瞬间 X 眼
+  if (isHurt) {
+    ctx.strokeStyle = PALETTE.ink;
+    ctx.lineWidth = 4.6;
+    ctx.lineCap = 'round';
+    [[lex, ley], [rex, rey]].forEach(([ex, ey]) => {
+      ctx.beginPath();
+      ctx.moveTo(ex - 11, ey - 9);
+      ctx.lineTo(ex + 11, ey + 9);
+      ctx.moveTo(ex + 11, ey - 9);
+      ctx.lineTo(ex - 11, ey + 9);
+      ctx.stroke();
+    });
+  } else if (isPig) {
+    // 猪头瀑布眼泪
+    ctx.fillStyle = '#56ccf2';
+    ctx.strokeStyle = '#2f80ed';
+    ctx.lineWidth = 2;
+    const tearWave = Math.sin((s.time || 0) * 14) * 3;
+    ctx.beginPath();
+    ctx.moveTo(lex - 8, ley + 6);
+    ctx.quadraticCurveTo(lex - 34, ley + 26 + tearWave, lex - 26, ley + 74);
+    ctx.lineTo(lex - 10, ley + 70);
+    ctx.quadraticCurveTo(lex - 14, ley + 34, lex + 2, ley + 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(rex + 8, rey + 6);
+    ctx.quadraticCurveTo(rex + 34, rey + 26 - tearWave, rex + 26, rey + 74);
+    ctx.lineTo(rex + 10, rey + 70);
+    ctx.quadraticCurveTo(rex + 14, rey + 34, rex - 2, rey + 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 猪鼻子 + 鼻涕泡
+    ctx.fillStyle = '#ff99a8';
+    ctx.strokeStyle = PALETTE.ink;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(nx, ny, 20, 14, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.ink;
+    ctx.beginPath();
+    ctx.ellipse(nx - 7, ny + 1, 3, 4.2, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(nx + 7, ny + 1, 3, 4.2, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    const bubbleR = 11 + Math.sin((s.time || 0) * 5) * 3.5;
+    ctx.fillStyle = 'rgba(202, 240, 248, 0.85)';
+    ctx.strokeStyle = '#0077b6';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(nx + 18, ny + 12, bubbleR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 香肠肿唇
+    ctx.fillStyle = '#e85d75';
+    ctx.strokeStyle = PALETTE.ink;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.ellipse(mx, my - 4, 28, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(mx, my + 10, 26, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // 创可贴
+  if (Math.max(leftRatio, rightRatio) >= CONFIG.bandaidThreshold / 100) {
+    const bandLeft = leftRatio >= rightRatio;
+    ctx.save();
+    ctx.translate(bandLeft ? lcx : rcx, (bandLeft ? lcy : rcy) + 16);
+    ctx.rotate(bandLeft ? -0.45 : 0.45);
+    ctx.fillStyle = '#f3d5b5';
+    ctx.strokeStyle = PALETTE.ink;
+    ctx.lineWidth = 2.4;
+    drawRoundedRect(ctx, -18, -7, 36, 14, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e7bc91';
+    ctx.fillRect(-6, -6, 12, 12);
+    ctx.restore();
+  }
+
+  ctx.restore(); // end portrait clip
+
+  // 外层粗黑漫画墨框
+  ctx.strokeStyle = PALETTE.ink;
+  ctx.lineWidth = 5.5;
+  drawRoundedRect(ctx, frameX, frameY, boxW, boxH, 30);
+  ctx.stroke();
+
+  // 晕眩/猪头旋转小星星
+  if (isStunned || isPig) {
+    const topY = Math.min(frameY - 12, mapY(f.forehead.y) - 24);
+    for (let i = 0; i < 3; i += 1) {
+      const a = (s.time || 0) * 4.5 + (i * Math.PI * 2) / 3;
+      drawStar(ctx, Math.cos(a) * 86, topY + Math.sin(a) * 16, 12, 5.5, 5, i % 2 === 0 ? PALETTE.feverGold : '#ff758f');
+    }
+  }
+
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
  * 纯函数绘制老板大头与西装（同时供主舞台与战绩海报复用）
  */
 export function drawBossPortrait(ctx, cx, cy, scale, s) {
+  if (s.customAvatar && s.customAvatar.canvas) {
+    drawCustomAnimeBoss(ctx, cx, cy, scale, s);
+    return;
+  }
+
   const leftRatio = Math.min(1, s.leftSwell / 100);
   const rightRatio = Math.min(1, s.rightSwell / 100);
   const totalRatio = (leftRatio + rightRatio) / 2;
@@ -825,6 +1118,10 @@ export class BossRenderer {
     this.height = 844;
     this.dpr = 1;
     this.resize();
+    if (typeof ResizeObserver !== 'undefined') {
+      this._ro = new ResizeObserver(() => this.resize());
+      this._ro.observe(canvas);
+    }
   }
 
   resize() {
@@ -833,11 +1130,27 @@ export class BossRenderer {
     this.width = rect.width;
     this.height = rect.height;
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.canvas.width = Math.round(rect.width * this.dpr);
-    this.canvas.height = Math.round(rect.height * this.dpr);
+    const targetW = Math.round(rect.width * this.dpr);
+    const targetH = Math.round(rect.height * this.dpr);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
   }
 
   render(state) {
+    // 防止手机 Safari/微信地址栏动画导致 canvas 内外比例失配变形
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width && rect.height) {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      if (
+        Math.round(rect.width * dpr) !== this.canvas.width ||
+        Math.round(rect.height * dpr) !== this.canvas.height
+      ) {
+        this.resize();
+      }
+    }
+
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
@@ -865,7 +1178,7 @@ export class BossRenderer {
       this._drawShield(ctx, cx, cy, baseScale, state);
     }
 
-    // 对称性嘲讽提示（无护盾且左右差 >= 35）
+    // 对称性嘲讽提示（无护盾且左右差 >= symmetryWarnDiff）
     if (!state.shieldActive && (state.mode === 'playing' || state.mode === 'fever')) {
       const diff = state.leftSwell - state.rightSwell;
       if (Math.abs(diff) >= CONFIG.symmetryWarnDiff) {
@@ -876,6 +1189,15 @@ export class BossRenderer {
 
     // 飞脱道具（眼镜、假发、牙齿、汗珠、火花）
     this._drawPropsAndParticles(ctx, state);
+
+    // 摄像头实时同步的虚拟手掌光标（所见即所得，右手在右、左手在左！）
+    if (
+      state.liveHand &&
+      state.liveHand.active &&
+      (state.mode === 'calibrating' || state.mode === 'playing' || state.mode === 'fever')
+    ) {
+      this._drawLiveHand(ctx, w, h, baseScale, state.liveHand);
+    }
 
     // 挥来的大巴掌动画
     if (state.slapHands.length > 0) {
@@ -912,6 +1234,52 @@ export class BossRenderer {
       ctx.restore();
     }
 
+    ctx.restore();
+  }
+
+  _drawLiveHand(ctx, w, h, baseScale, hand) {
+    const px = hand.x * w;
+    const py = Math.max(115, Math.min(h - 110, hand.y * h));
+    const isRightSide = hand.x >= 0.5;
+    const s = (hand.isOpenPalm ? 0.92 : 0.78) * baseScale;
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(s * (isRightSide ? -1 : 1), s);
+    ctx.globalAlpha = 0.78;
+
+    // 发光光环指示手掌已锁定
+    ctx.fillStyle = hand.isOpenPalm ? 'rgba(245, 183, 0, 0.36)' : 'rgba(42, 157, 143, 0.28)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 42, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 卡通手掌轮廓
+    ctx.fillStyle = hand.isOpenPalm ? '#ffe39a' : '#ffdfbf';
+    ctx.strokeStyle = PALETTE.ink;
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.ellipse(0, 6, 20, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    const fingers = [
+      [-20, -2, 6.5, 13, -0.78],
+      [-12, -19, 5.5, 15, -0.26],
+      [-1, -24, 5.8, 17, -0.02],
+      [9, -20, 5.5, 15, 0.2],
+      [18, -12, 5, 12, 0.44],
+    ];
+    fingers.forEach(([fx, fy, rx, ry, ang]) => {
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    });
     ctx.restore();
   }
 
@@ -1030,10 +1398,14 @@ export class BossRenderer {
     const sx = cx + dir * 74 * scale;
     const sy = cy + 16 * scale + Math.sin(state.time * 9) * 4;
     const bounce = state.shieldBounce || 0;
+    const tele = state.shieldTelegraph || 0;
+    const teleRatio = tele > 0 ? 1 - tele / Math.max(0.01, CONFIG.shieldTelegraphSec) : 1;
+    const popScale = tele > 0 ? 0.45 + teleRatio * 0.55 : 1;
 
     ctx.save();
-    ctx.translate(sx + dir * bounce * 18, sy);
-    ctx.scale(scale, scale);
+    ctx.globalAlpha = tele > 0 ? 0.55 + teleRatio * 0.45 : 1;
+    ctx.translate(sx + dir * bounce * 18, sy + (1 - popScale) * 24);
+    ctx.scale(scale * popScale, scale * popScale);
 
     if (state.shieldType === 'pot') {
       // 大黑锅
@@ -1302,7 +1674,7 @@ export class BossRenderer {
     if (current) lines.push(current);
 
     const lineH = 21;
-    const bh = lines.length * lineH + padY * 2 + (isPua ? 22 : 0);
+    const bh = lines.length * lineH + padY * 2 + (isPua ? 32 : 0);
     const bw = Math.min(maxBubbleW, Math.max(120, Math.max(...lines.map((l) => ctx.measureText(l).width)) + padX * 2));
     const bx = Math.max(14, Math.min(w - bw - 14, w * 0.5 - bw / 2));
     const by = Math.max(120, Math.min(anchorY - bh * 0.55, w * 0.52));
@@ -1343,7 +1715,7 @@ export class BossRenderer {
     if (isPua) {
       const progress = Math.max(0, Math.min(1, state.puaRemaining / state.puaDuration));
       const barX = bx + 12;
-      const barY = by + bh - 18;
+      const barY = by + bh - 17;
       const barW = bw - 24;
       ctx.fillStyle = '#f1c6cb';
       ctx.strokeStyle = PALETTE.ink;
@@ -1358,7 +1730,7 @@ export class BossRenderer {
 
       ctx.fillStyle = PALETTE.slapRedDark;
       ctx.font = '900 10.5px sans-serif';
-      ctx.fillText('快狠抽一巴掌打断施法!', bx + bw / 2, barY - 3);
+      ctx.fillText('快狠抽一巴掌打断施法!', bx + bw / 2, barY - 5);
     }
 
     ctx.restore();
